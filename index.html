@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>NOL Queue Monitor</title>
+<meta name="theme-color" content="#7c5cfc">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="NOL Monitor">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#08080f;color:#e8e4ff;font-family:'Courier New',monospace;min-height:100vh;display:flex;justify-content:center;padding:32px 16px}
+@import url('https://fonts.googleapis.com/css2?family=Share+Tech+Mono&display=swap');
+.mono{font-family:'Share Tech Mono',monospace}
+.wrap{width:100%;max-width:400px}
+.card{background:#0f0f1a;border:1px solid #1a1a2e;border-radius:16px;padding:24px;margin-bottom:12px}
+input[type=number]{-webkit-appearance:none;width:100%;padding:14px;background:#06060e;border:1px solid #1a1a2e;border-radius:8px;color:#e8e4ff;font-size:28px;font-family:'Share Tech Mono',monospace;text-align:center;outline:none}
+input[type=number]:focus{border-color:#7c5cfc;box-shadow:0 0 0 3px #7c5cfc33}
+input[type=number]::-webkit-inner-spin-button{-webkit-appearance:none}
+.btn{cursor:pointer;border:none;border-radius:8px;font-family:'Share Tech Mono',monospace;transition:all .15s;color:#e8e4ff}
+.btn:active{filter:brightness(.9)}
+.chip{cursor:pointer;border:none;border-radius:6px;font-family:'Share Tech Mono',monospace;color:#e8e4ff;padding:7px 14px;font-size:13px}
+label{font-size:10px;color:#5a5778;letter-spacing:.25em;display:block;margin-bottom:8px}
+.pulse{animation:pulse 1.2s ease-in-out infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.4}}
+.flash{animation:flash .35s ease-in-out infinite}
+@keyframes flash{0%,100%{opacity:1}50%{opacity:.15}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div style="text-align:center;margin-bottom:32px">
+    <div class="mono" style="font-size:10px;color:#7c5cfc;letter-spacing:.4em;margin-bottom:6px">NOL TICKETING</div>
+    <div class="mono" style="font-size:26px;letter-spacing:.08em">QUEUE MONITOR</div>
+    <div style="width:32px;height:2px;background:#7c5cfc;margin:10px auto 0;box-shadow:0 0 8px #7c5cfc"></div>
+  </div>
+  <div id="app"></div>
+</div>
+
+<script>
+const C={accent:'#7c5cfc',warn:'#f59e0b',danger:'#ef4444',safe:'#22d3b0',text:'#e8e4ff',muted:'#5a5778',border:'#1a1a2e'};
+let state={phase:'setup',logs:[],threshold:'500',alarmed:false,warned:false,reminderMins:3,reminderOn:true,countdown:null};
+let audioCtx=null,reminderTimer=null,countdownTimer=null;
+
+// 保存・復元
+function save(){try{localStorage.setItem('nol',JSON.stringify(state))}catch(e){}}
+function load(){try{const s=localStorage.getItem('nol');if(s){const d=JSON.parse(s);Object.assign(state,d);state.countdown=null}}catch(e){}}
+
+// 音
+function beep(f,t,d,v){
+  if(!audioCtx)return;
+  const o=audioCtx.createOscillator(),g=audioCtx.createGain();
+  o.connect(g);g.connect(audioCtx.destination);
+  o.type=t;o.frequency.value=f;
+  g.gain.setValueAtTime(v,audioCtx.currentTime);
+  g.gain.exponentialRampToValueAtTime(.001,audioCtx.currentTime+d);
+  o.start();o.stop(audioCtx.currentTime+d);
+}
+function playAlarm(){[0,.25,.5,.75,1,1.25].forEach((t,i)=>setTimeout(()=>beep(i%2?880:1046,'square',.2,.4),t*1000))}
+function playWarn(){beep(660,'triangle',.18,.35);setTimeout(()=>beep(880,'triangle',.18,.35),280)}
+function playReminder(){[0,350,700].forEach(t=>setTimeout(()=>{beep(880,'square',.25,.5);setTimeout(()=>beep(660,'square',.2,.45),150)},t))}
+
+// 速度・予測
+function calcSpeed(){
+  if(state.logs.length<2)return null;
+  const pts=state.logs.slice(0,Math.min(state.logs.length,10));
+  const newest=pts[0],oldest=pts[pts.length-1];
+  const mins=(newest.time-oldest.time)/60000;
+  if(mins<.5)return null;
+  const diff=oldest.count-newest.count;
+  return diff>0?diff/mins:null;
+}
+function fmtEst(ms){
+  const d=new Date(Date.now()+ms);
+  const now=new Date(),tom=new Date();tom.setDate(now.getDate()+1);
+  const t=d.toLocaleTimeString('ja-JP',{hour:'2-digit',minute:'2-digit'});
+  const label=d.toDateString()===now.toDateString()?'今日':d.toDateString()===tom.toDateString()?'明日':`${d.getMonth()+1}/${d.getDate()}`;
+  return{t,label};
+}
+
+// リマインダー
+function startReminder(){
+  clearInterval(reminderTimer);clearInterval(countdownTimer);
+  const secs=state.reminderMins*60;
+  state.countdown=secs;
+  let rem=secs;
+  countdownTimer=setInterval(()=>{rem--;state.countdown=rem;if(rem<=0)clearInterval(countdownTimer);render()},1000);
+  reminderTimer=setInterval(()=>{playReminder();rem=secs;state.countdown=secs},secs*1000);
+}
+function stopReminder(){clearInterval(reminderTimer);clearInterval(countdownTimer);state.countdown=null}
+
+// チェックアラーム
+function checkAlarm(){
+  const ahead=state.logs[0]?.count??null;
+  const thr=parseInt(state.threshold)||500;
+  if(ahead===null)return;
+  if(ahead<=0&&!state.alarmed){state.alarmed=true;playAlarm()}
+  else if(ahead<=thr&&ahead>0&&!state.warned){state.warned=true;playWarn()}
+}
+
+// レンダリング
+function render(){
+  const app=document.getElementById('app');
+  const ahead=state.logs[0]?.count??null;
+  const thr=parseInt(state.threshold)||500;
+  const speed=calcSpeed();
+  const status=ahead===null?'unknown':ahead<=0?'now':ahead<=thr/2?'danger':ahead<=thr?'warn':'safe';
+  const sc={unknown:C.muted,now:C.danger,danger:C.danger,warn:C.warn,safe:C.safe}[status];
+
+  if(state.phase==='setup'){
+    app.innerHTML=`
+    <div class="card">
+      <label>今の待ち人数</label>
+      <input type="number" inputmode="numeric" id="startNum" placeholder="例: 3500" style="margin-bottom:24px">
+      <label>何人以下でアラーム</label>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+        ${[10,50,100,500].map(n=>`<button class="chip" onclick="setThr(${n})" style="background:${state.threshold==n?C.accent:C.border}">${n}人</button>`).join('')}
+      </div>
+      <input type="number" id="thrInput" value="${state.threshold}" oninput="state.threshold=this.value;render()" style="width:80px;padding:6px 10px;font-size:14px;margin-bottom:28px">
+      <button class="btn" onclick="startMonitor()" style="width:100%;padding:14px;font-size:15px;background:#7c5cfc;letter-spacing:.1em">監視スタート</button>
+    </div>`;
+  } else {
+    const estAlarm=speed&&ahead>thr?fmtEst(((ahead-thr)/speed)*60000):null;
+    const estTurn=speed&&ahead>0?fmtEst((ahead/speed)*60000):null;
+    const fmtTime=ts=>new Date(ts).toLocaleTimeString('ja-JP',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
+    const fmtAgo=ts=>{const s=Math.round((Date.now()-ts)/1000);return s<60?`${s}秒前`:`${Math.round(s/60)}分前`};
+
+    app.innerHTML=`
+    <div class="card" style="border-color:${sc}44;box-shadow:0 0 32px ${sc}18;text-align:center">
+      <div class="mono" style="font-size:11px;color:${C.muted};letter-spacing:.3em;margin-bottom:8px">あなたの前に</div>
+      <div class="mono ${status==='now'?'flash':status==='danger'?'pulse':''}" style="font-size:80px;color:${sc};line-height:1">${ahead??'—'}</div>
+      <div class="mono" style="font-size:13px;color:${C.muted};margin-top:4px">人</div>
+      ${status==='now'?`<div class="mono flash" style="margin-top:16px;font-size:18px;color:${C.danger}">🚨 今すぐ購入へ！</div>`:''}
+      ${status==='warn'?`<div class="mono pulse" style="margin-top:16px;font-size:16px;color:${C.warn}">⚠️ もうすぐです</div>`:''}
+      ${status==='danger'?`<div class="mono pulse" style="margin-top:16px;font-size:16px;color:${C.danger}">⚡ 準備して！</div>`:''}
+      ${speed||estAlarm||estTurn?`
+      <div style="margin-top:18px;border-top:1px solid ${C.border};padding-top:16px">
+        ${speed?`<div style="margin-bottom:14px"><div style="font-size:10px;color:${C.muted};letter-spacing:.2em;margin-bottom:2px">消化速度</div><div class="mono" style="font-size:20px">${speed.toFixed(1)}<span style="font-size:11px;color:${C.muted}"> 人/分</span></div></div>`:''}
+        <div style="display:flex;gap:10px">
+          ${estAlarm?`<div style="flex:1;text-align:center;background:${C.accent}18;border:1px solid ${C.accent}44;border-radius:10px;padding:10px 8px"><div style="font-size:9px;color:${C.accent};letter-spacing:.2em;margin-bottom:4px">⚠️ アラーム予想</div><div class="mono" style="font-size:20px;color:${C.accent}">${estAlarm.t}</div><div style="font-size:10px;color:${C.accent};opacity:.8;margin-top:2px">${estAlarm.label}</div></div>`:''}
+          ${estTurn?`<div style="flex:1;text-align:center;background:${C.safe}18;border:1px solid ${C.safe}44;border-radius:10px;padding:10px 8px"><div style="font-size:9px;color:${C.safe};letter-spacing:.2em;margin-bottom:4px">🎫 自分の番予想</div><div class="mono" style="font-size:20px;color:${C.safe}">${estTurn.t}</div><div style="font-size:10px;color:${C.safe};opacity:.8;margin-top:2px">${estTurn.label}</div></div>`:''}
+        </div>
+      </div>`:''}
+      <div style="margin-top:12px;font-size:10px;color:${C.muted}">アラーム設定: ${thr}人以下</div>
+    </div>
+
+    <div class="card">
+      <label>前の人数を更新</label>
+      <div style="display:flex;gap:8px">
+        <input type="number" inputmode="numeric" id="updateNum" placeholder="今の人数" style="font-size:22px">
+        <button class="btn" onclick="doUpdate()" style="padding:12px 20px;background:#7c5cfc;font-size:14px;white-space:nowrap">更新</button>
+      </div>
+    </div>
+
+    ${state.logs.length>1?`
+    <div class="card">
+      <label>記録</label>
+      ${state.logs.slice(0,8).map((l,i)=>{
+        const prev=state.logs[i+1];
+        const diff=prev?l.count-prev.count:null;
+        return`<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+          <span class="mono" style="font-size:16px;color:${i===0?C.text:C.muted}">${l.count}<span style="font-size:11px"> 人</span></span>
+          <div style="display:flex;gap:12px;align-items:center">
+            ${diff!==null&&diff<0?`<span class="mono" style="font-size:12px;color:${C.safe}">▼${Math.abs(diff)}</span>`:''}
+            <span style="font-size:11px;color:${C.muted}">${i===0?fmtTime(l.time):fmtAgo(l.time)}</span>
+          </div>
+        </div>`;
+      }).join('')}
+    </div>`:''}
+
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:${state.reminderOn?14:0}px">
+        <div>
+          <div style="font-size:10px;color:${C.muted};letter-spacing:.25em;margin-bottom:2px">🔔 定期確認リマインダー</div>
+          ${state.reminderOn&&state.countdown!==null?`<div class="mono" style="font-size:13px;color:#7c5cfc">次の確認まで ${Math.floor(state.countdown/60)}:${String(state.countdown%60).padStart(2,'0')}</div>`:''}
+        </div>
+        <button class="btn" onclick="toggleReminder()" style="padding:6px 14px;border-radius:20px;background:${state.reminderOn?C.accent:C.border};font-size:12px">${state.reminderOn?'ON':'OFF'}</button>
+      </div>
+      ${state.reminderOn?`
+      <label>確認間隔</label>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        ${[1,2,3,5,10,30,60].map(n=>`<button class="chip" onclick="setReminder(${n})" style="background:${state.reminderMins===n?C.accent:C.border}">${n===60?'1時間':n===30?'30分':n+'分'}</button>`).join('')}
+      </div>`:''}
+    </div>
+
+    <button class="btn" onclick="doReset()" style="width:100%;padding:12px;background:transparent;color:${C.muted};border:1px solid ${C.border};font-size:12px;letter-spacing:.1em">← やり直す</button>`;
+  }
+}
+
+// アクション
+function setThr(n){state.threshold=String(n);render()}
+function startMonitor(){
+  const n=parseInt(document.getElementById('startNum')?.value);
+  if(isNaN(n)||n<0)return;
+  if(!audioCtx)audioCtx=new(window.AudioContext||window.webkitAudioContext)();
+  state.logs=[{count:n,time:Date.now()}];
+  state.phase='monitoring';state.alarmed=false;state.warned=false;
+  save();render();
+  if(state.reminderOn)startReminder();
+}
+function doUpdate(){
+  const n=parseInt(document.getElementById('updateNum')?.value);
+  if(isNaN(n)||n<0)return;
+  state.logs=[{count:n,time:Date.now()},...state.logs].slice(0,20);
+  const thr=parseInt(state.threshold)||500;
+  if(n>thr){state.alarmed=false;state.warned=false}
+  save();checkAlarm();render();
+}
+function toggleReminder(){
+  state.reminderOn=!state.reminderOn;
+  if(state.reminderOn)startReminder();else stopReminder();
+  save();render();
+}
+function setReminder(n){
+  state.reminderMins=n;
+  if(state.reminderOn)startReminder();
+  save();render();
+}
+function doReset(){
+  stopReminder();
+  state={phase:'setup',logs:[],threshold:'500',alarmed:false,warned:false,reminderMins:3,reminderOn:true,countdown:null};
+  localStorage.removeItem('nol');render();
+}
+
+load();render();
+</script>
+</body>
+</html>
