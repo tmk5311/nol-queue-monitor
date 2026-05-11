@@ -10,7 +10,6 @@
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 body{background:#08080f;color:#e8e4ff;font-family:'Courier New',monospace;min-height:100vh;display:flex;justify-content:center;padding:32px 16px}
-@import url('https://fonts.googleapis.com/css2?family=Share+Tech+Mono&display=swap');
 .mono{font-family:'Share Tech Mono',monospace}
 .wrap{width:100%;max-width:400px}
 .card{background:#0f0f1a;border:1px solid #1a1a2e;border-radius:16px;padding:24px;margin-bottom:12px}
@@ -26,6 +25,8 @@ label{font-size:10px;color:#5a5778;letter-spacing:.25em;display:block;margin-bot
 .flash{animation:flash .35s ease-in-out infinite}
 @keyframes flash{0%,100%{opacity:1}50%{opacity:.15}}
 </style>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&display=swap" rel="stylesheet">
 </head>
 <body>
 <div class="wrap">
@@ -36,17 +37,14 @@ label{font-size:10px;color:#5a5778;letter-spacing:.25em;display:block;margin-bot
   </div>
   <div id="app"></div>
 </div>
-
 <script>
 const C={accent:'#7c5cfc',warn:'#f59e0b',danger:'#ef4444',safe:'#22d3b0',text:'#e8e4ff',muted:'#5a5778',border:'#1a1a2e'};
 let state={phase:'setup',logs:[],threshold:'500',alarmed:false,warned:false,reminderMins:3,reminderOn:true,countdown:null};
 let audioCtx=null,reminderTimer=null,countdownTimer=null;
 
-// 保存・復元
 function save(){try{localStorage.setItem('nol',JSON.stringify(state))}catch(e){}}
 function load(){try{const s=localStorage.getItem('nol');if(s){const d=JSON.parse(s);Object.assign(state,d);state.countdown=null}}catch(e){}}
 
-// 音
 function beep(f,t,d,v){
   if(!audioCtx)return;
   const o=audioCtx.createOscillator(),g=audioCtx.createGain();
@@ -60,7 +58,6 @@ function playAlarm(){[0,.25,.5,.75,1,1.25].forEach((t,i)=>setTimeout(()=>beep(i%
 function playWarn(){beep(660,'triangle',.18,.35);setTimeout(()=>beep(880,'triangle',.18,.35),280)}
 function playReminder(){[0,350,700].forEach(t=>setTimeout(()=>{beep(880,'square',.25,.5);setTimeout(()=>beep(660,'square',.2,.45),150)},t))}
 
-// 速度・予測
 function calcSpeed(){
   if(state.logs.length<2)return null;
   const pts=state.logs.slice(0,Math.min(state.logs.length,10));
@@ -78,18 +75,29 @@ function fmtEst(ms){
   return{t,label};
 }
 
-// リマインダー
+function updateCountdownDisplay(){
+  const el=document.getElementById('countdown-display');
+  if(el&&state.countdown!==null){
+    el.textContent=`次の確認まで ${Math.floor(state.countdown/60)}:${String(state.countdown%60).padStart(2,'0')}`;
+  }
+}
+
 function startReminder(){
   clearInterval(reminderTimer);clearInterval(countdownTimer);
   const secs=state.reminderMins*60;
   state.countdown=secs;
   let rem=secs;
-  countdownTimer=setInterval(()=>{rem--;state.countdown=rem;if(rem<=0)clearInterval(countdownTimer);render()},1000);
-  reminderTimer=setInterval(()=>{playReminder();rem=secs;state.countdown=secs},secs*1000);
+  countdownTimer=setInterval(()=>{
+    rem--;state.countdown=rem;
+    updateCountdownDisplay();
+    if(rem<=0)clearInterval(countdownTimer);
+  },1000);
+  reminderTimer=setInterval(()=>{
+    playReminder();rem=secs;state.countdown=secs;
+  },secs*1000);
 }
 function stopReminder(){clearInterval(reminderTimer);clearInterval(countdownTimer);state.countdown=null}
 
-// チェックアラーム
 function checkAlarm(){
   const ahead=state.logs[0]?.count??null;
   const thr=parseInt(state.threshold)||500;
@@ -98,7 +106,6 @@ function checkAlarm(){
   else if(ahead<=thr&&ahead>0&&!state.warned){state.warned=true;playWarn()}
 }
 
-// レンダリング
 function render(){
   const app=document.getElementById('app');
   const ahead=state.logs[0]?.count??null;
@@ -172,7 +179,7 @@ function render(){
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:${state.reminderOn?14:0}px">
         <div>
           <div style="font-size:10px;color:${C.muted};letter-spacing:.25em;margin-bottom:2px">🔔 定期確認リマインダー</div>
-          ${state.reminderOn&&state.countdown!==null?`<div class="mono" style="font-size:13px;color:#7c5cfc">次の確認まで ${Math.floor(state.countdown/60)}:${String(state.countdown%60).padStart(2,'0')}</div>`:''}
+          ${state.reminderOn?`<div class="mono" style="font-size:13px;color:#7c5cfc" id="countdown-display">${state.countdown!==null?`次の確認まで ${Math.floor(state.countdown/60)}:${String(state.countdown%60).padStart(2,'0')}`:''}</div>`:''}
         </div>
         <button class="btn" onclick="toggleReminder()" style="padding:6px 14px;border-radius:20px;background:${state.reminderOn?C.accent:C.border};font-size:12px">${state.reminderOn?'ON':'OFF'}</button>
       </div>
@@ -187,7 +194,6 @@ function render(){
   }
 }
 
-// アクション
 function setThr(n){state.threshold=String(n);render()}
 function startMonitor(){
   const n=parseInt(document.getElementById('startNum')?.value);
@@ -199,12 +205,15 @@ function startMonitor(){
   if(state.reminderOn)startReminder();
 }
 function doUpdate(){
-  const n=parseInt(document.getElementById('updateNum')?.value);
+  const input=document.getElementById('updateNum');
+  const n=parseInt(input?.value);
   if(isNaN(n)||n<0)return;
+  input.value='';
   state.logs=[{count:n,time:Date.now()},...state.logs].slice(0,20);
   const thr=parseInt(state.threshold)||500;
   if(n>thr){state.alarmed=false;state.warned=false}
   save();checkAlarm();render();
+  if(state.reminderOn)startReminder();
 }
 function toggleReminder(){
   state.reminderOn=!state.reminderOn;
